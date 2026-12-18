@@ -1,5 +1,8 @@
 """Padhai Audio TTS server — student ka sawaal-jawaab text lo, MP3 do.
-Voices (Piper, offline neural, free, bina API key/card) — kul 6:
+Voice quality: pehle edge-tts professional neural voice (Swara/Madhur Hindi,
+Aria/Guy/Jenny English — free, bina API key/card), fail/timeout ho to Piper
+offline fallback taaki audio kabhi ruke nahi.
+Voices (kul 8): swara Hindi female | madhur Hindi male |
   pratham    Hindi male | priyamvada Hindi female | rohan  Hindi male
   amy        English female (low, tez) | joe English male | kristin English female
 Fast tareeke: ONNX thread=1 (Render free chhote CPU par ~35% tez naapa),
@@ -9,7 +12,7 @@ pehle load, ek samay max 2 voice RAM mein.
 POST /tts {text, speed, voice} | GET /tts-stream?text=&voice=&speed=
 GET /health | GET /voices
 """
-import hashlib, json, os, re, threading, time
+import asyncio, hashlib, json, os, re, threading, time
 from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
@@ -20,7 +23,15 @@ from piper import PiperVoice
 from piper.config import SynthesisConfig
 
 BASE = os.path.dirname(__file__)
+EDGE_VOICES = {  # professional neural voice (edge-tts), Piper fallback ke saath
+    "swara": "hi-IN-SwaraNeural", "madhur": "hi-IN-MadhurNeural",
+    "pratham": "hi-IN-MadhurNeural", "priyamvada": "hi-IN-SwaraNeural",
+    "rohan": "hi-IN-MadhurNeural", "amy": "en-US-AriaNeural",
+    "joe": "en-US-GuyNeural", "kristin": "en-US-JennyNeural",
+}
 VOICES = {
+    "swara":      {"file": "hi_IN-priyamvada-medium.onnx", "name": "Swara",      "gender": "female", "language": "Hindi",   "lang_code": "hi-IN"},
+    "madhur":     {"file": "hi_IN-pratham-medium.onnx",    "name": "Madhur",     "gender": "male",   "language": "Hindi",   "lang_code": "hi-IN"},
     "pratham":    {"file": "hi_IN-pratham-medium.onnx",    "name": "Pratham",    "gender": "male",   "language": "Hindi",   "lang_code": "hi-IN"},
     "priyamvada": {"file": "hi_IN-priyamvada-medium.onnx", "name": "Priyamvada", "gender": "female", "language": "Hindi",   "lang_code": "hi-IN"},
     "rohan":      {"file": "hi_IN-rohan-medium.onnx",      "name": "Rohan",      "gender": "male",   "language": "Hindi",   "lang_code": "hi-IN"},
@@ -28,7 +39,7 @@ VOICES = {
     "joe":        {"file": "en_US-joe-medium.onnx",        "name": "Joe",        "gender": "male",   "language": "English", "lang_code": "en-US"},
     "kristin":    {"file": "en_US-kristin-medium.onnx",    "name": "Kristin",    "gender": "female", "language": "English", "lang_code": "en-US"},
 }
-DEFAULT_VOICE = "pratham"
+DEFAULT_VOICE = "swara"
 PORT = int(os.environ.get("PORT", "10000"))
 MAX_CHARS = int(os.environ.get("MAX_CHARS", "60000"))
 MAX_LOADED_VOICES = 2          # Render free RAM 512MB surakshit
@@ -82,6 +93,35 @@ def _encode(pcm, rate):
     enc.set_channels(1); enc.set_quality(9)  # 9 = sabse tez encode
     return enc.encode(bytes(pcm)) + enc.flush()
 
+EDGE_TIMEOUT = float(os.environ.get("EDGE_TIMEOUT", "25"))  # pehla audio itne sec mein na aaye to Piper
+
+def _edge_rate(speed):
+    pct = int(round((max(0.5, min(2.0, speed)) - 1.0) * 100))
+    return f"{pct:+d}%"
+
+async def _edge_collect(text, speed, voice_id):
+    import edge_tts
+    out = bytearray()
+    comm = edge_tts.Communicate(text, EDGE_VOICES[voice_id], rate=_edge_rate(speed),
+                                connect_timeout=10, receive_timeout=60, max_retries=1)
+    async for msg in comm.stream():
+        if msg["type"] == "audio":
+            out += msg["data"]
+    if len(out) < 1000:
+        raise RuntimeError("edge-tts se audio nahi aaya")
+    return bytes(out)
+
+def edge_mp3(text, speed, voice_id):
+    """Professional voice try karo; fail ho to None (Piper fallback chalega)."""
+    if voice_id not in EDGE_VOICES or os.environ.get("EDGE_OFF"):
+        return None
+    try:
+        return asyncio.run(asyncio.wait_for(_edge_collect(text, speed, voice_id),
+                                            timeout=EDGE_TIMEOUT + len(text) / 40))
+    except Exception as e:
+        print(f"edge-tts fail ({voice_id}): {type(e).__name__} — Piper fallback", flush=True)
+        return None
+
 def synth_chunks_mp3(text, speed=1.0, voice_id=DEFAULT_VOICE):
     """Har chunk ka MP3 tukda yield karo — streaming mein pehla tukda turant."""
     voice = get_voice(voice_id)
@@ -100,14 +140,25 @@ def text_to_mp3(text, speed=1.0, voice_id=DEFAULT_VOICE):
     key = hashlib.sha256(f"{voice_id}|{speed}|{text}".encode()).hexdigest()
     if key in _cache:
         _cache.move_to_end(key)
-        return _cache[key], True
-    mp3 = b"".join(synth_chunks_mp3(text, speed, voice_id))
+        return _cache[key], True, "cache"
+    mp3 = edge_mp3(text, speed, voice_id)
+    engine = "edge"
+    if mp3 is None:
+        mp3 = b"".join(synth_chunks_mp3(text, speed, voice_id)); engine = "piper"
     if len(mp3) <= CACHE_MAX_BYTES:
         _cache[key] = mp3; _cache_bytes += len(mp3)
         while _cache_bytes > CACHE_MAX_BYTES and len(_cache) > 1:
             _, old = _cache.popitem(last=False)
             _cache_bytes -= len(old)
-    return mp3, False
+    return mp3, False, engine
+
+def stream_mp3(text, speed, voice_id):
+    """Streaming: har chunk pehle edge professional voice, fail to Piper wahi chunk."""
+    for chunk in split_chunks(text):
+        mp3 = edge_mp3(chunk, speed, voice_id)
+        if mp3 is None:
+            mp3 = b"".join(synth_chunks_mp3(chunk, speed, voice_id))
+        yield mp3
 
 def _check(text, voice_id):
     if not text:
@@ -156,7 +207,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("X-Voice", voice_id)
             self.end_headers()
             try:
-                for part in synth_chunks_mp3(text, speed, voice_id):
+                for part in stream_mp3(text, speed, voice_id):
                     self.wfile.write(b"%X\r\n" % len(part) + part + b"\r\n")
                     self.wfile.flush()
                 self.wfile.write(b"0\r\n\r\n")
@@ -174,11 +225,12 @@ class Handler(BaseHTTPRequestHandler):
             voice_id = (data.get("voice") or DEFAULT_VOICE).strip().lower()
             _check(text, voice_id)
             t0 = time.time()
-            mp3, cached = text_to_mp3(text, speed, voice_id)
+            mp3, cached, engine = text_to_mp3(text, speed, voice_id)
             self.send_response(200); self._cors()
             self.send_header("Content-Type", "audio/mpeg")
             self.send_header("Content-Length", str(len(mp3)))
             self.send_header("X-Voice", voice_id)
+            self.send_header("X-Engine", engine)
             self.send_header("X-Cached", "1" if cached else "0")
             self.send_header("X-Generation-Seconds", f"{time.time()-t0:.1f}")
             self.end_headers(); self.wfile.write(mp3)

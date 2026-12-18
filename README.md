@@ -38,3 +38,10 @@ Sach: Render free CPU bahut chhota hai — warm request par bhi generation
 audio se dheema ho sakta hai; streaming + Part-wise + cache hi asal ilaaj hai.
 Int8 quantize test kiya, ulta 3-4x dheema nikla, nahi lagaya.
 Hindi low/x-low voice Piper mein hai hi nahi, sirf medium.
+
+## Voice quality update (18 Dec 2026)
+Pehle edge-tts professional neural voice try hoti hai (Swara/Madhur Hindi,
+Aria/Guy/Jenny English — free, bina key/card), fail/timeout par Piper
+offline fallback. X-Engine header batata hai kaunsi voice lagi (edge/piper).
+Local VM proxy websocket rokta hai isliye edge ka asal test Render deploy
+ke baad hoga; fallback local test PASS hai.
