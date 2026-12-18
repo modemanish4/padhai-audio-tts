@@ -1,0 +1,30 @@
+# Padhai Audio TTS Server (18 Dec 2026)
+
+Student tool mein PDF deta hai → app sawaal-jawaab text nikaalti hai → text is server ko jaata hai → Hindi MP3 wapas milta hai. Phone ki voice par nirbhar nahi. Card/API key nahi.
+
+## Voice raasta — test ka sach (18 Dec 2026, is VM par)
+1. **edge-tts (Microsoft Hindi neural)** — is VM ke proxy se websocket handshake fail (`Invalid connection header`). Render jaise seedhe internet par aam taur par chalta hai, lekin yahan test PASS nahi hua, isliye bharosa nahi kiya.
+2. **gTTS (Google Translate voice)** — `429 Too Many Requests` (datacenter IP par rate limit). Bharosa layak nahi.
+3. **Piper hi_IN-pratham-medium (CHUNA)** — offline Hindi neural voice, server par hi chalti hai, kisi bahar ki service/key/card ki zaroorat nahi, rate limit nahi. Voice file 63.5 MB, Docker build mein apne aap download hoti hai.
+
+## Asal test (PASS)
+- Bharat is My Home ke 5 sawaal-jawaab (jawaab do baar), 715 akshar → **58.7 second MP3, 469,577 bytes, generation 7.4 second** (is VM par, ~8x realtime).
+- Pehla chhota test: 12.9 second MP3, 104,115 bytes, ~3 second generation.
+- Sample file: `test-bharat-server.mp3`
+- Andaaz: 72 sawaal (~23 minute audio) ≈ 3 minute generation is VM par; Render free CPU dheema hoga, Part-wise (10-15 sawaal ek baar) bhejna behtar.
+
+## API
+- `GET /health` → `{"ok":true,...}`
+- `POST /tts` body `{"text":"सवाल... जवाब...", "speed":1.0}` → `audio/mpeg` MP3. Max 60,000 akshar ek baar. CORS khula hai (tool Netlify preview se seedha call karega).
+
+## Deploy (Render free)
+Taiyaar hai: `Dockerfile`, `render.yaml` (plan: free, healthCheck `/health`).
+Baki kadam (Manish ke account par, browser se): GitHub repo mein ye folder push → Render par New Web Service (Docker, free) → live URL milega `https://padhai-audio-tts.onrender.com` jaisa.
+Sach seema: Render free server 15 minute khaali rehne par so jaata hai, pehli request par ~1 minute jaagne mein lagega — tool mein "Audio ban raha hai, thoda intezaar karo" dikhana hoga. Paisa nahi lagega, card nahi lagega (free plan).
+
+## Tool (class-q-a-audio-tool) mein jodna
+1. Player/Audio section mein naya button: **"Server se Audio banao (saaf awaaz)"** — maujooda phone-voice play ke saath.
+2. Server URL ek jagah constant: `TTS_SERVER_URL` (deploy ke baad asal URL lagega; Admin settings mein badalne ka option bhi).
+3. Flow: sawaal-jawaab text Part-wise (10-15 sawaal) POST `/tts` → MP3 blob → player mein play + Library save + download. Progress: "Part 1/5 ban raha hai...".
+4. Fail ho (server soya/network) to saaf Hindi wajah + **phone voice fallback** apne aap pesh — padhai ruke nahi.
+5. English chapter ke liye baad mein English Piper voice jod sakte hain (alag file, wahi server).

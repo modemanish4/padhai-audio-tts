@@ -1,0 +1,9 @@
+services:
+  - type: web
+    name: padhai-audio-tts
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: MAX_CHARS
+        value: "60000"
