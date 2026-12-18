@@ -161,12 +161,20 @@ def stream_mp3(text, speed, voice_id):
         yield mp3
 
 # ---------- YouTube link -> transcript -> sawaal-jawaab ----------
-# yt-dlp se auto/manual caption (Hindi pehle, phir English), master ki
-# extra baat (comment/share/like/namaste) hata kar sawaal-jawaab hisse.
-# Card/API key nahi. Sach seema: kuch video par caption hota hi nahi,
-# aur cloud server ka IP YouTube kabhi rok bhi sakta hai — tab sach
+# Do raaste, ek fail ho to dusra:
+# 1) Invidious public instance (caption wahan ke server se aata hai,
+#    isliye Render jaise cloud IP par YouTube ka 403/bot-block nahi
+#    lagta — 18 Dec ko live test mein yt-dlp Render par 403 kha gaya,
+#    Invidious se wahi video ka Hindi caption mila, 32 sawaal bane).
+# 2) yt-dlp seedha YouTube se (local/ghar ke IP par chalta hai).
+# Caption Hindi pehle, phir English. Master ki extra baat
+# (comment/share/like/namaste) hata kar sawaal-jawaab hisse.
+# Card/API key/cookies nahi. Sach seema: kuch video par caption hota
+# hi nahi, aur public instance kabhi band bhi ho sakta hai — tab sach
 # error jayega, jhootha sawaal nahi banega.
 import subprocess, tempfile, glob as _glob
+import urllib.request, urllib.error
+from urllib.parse import urljoin
 
 _YT_ID = re.compile(r"(?:youtube\.com/(?:watch\?v=|live/|shorts/|embed/)|youtu\.be/)([A-Za-z0-9_-]{6,20})")
 _JUNK = re.compile(
@@ -181,17 +189,112 @@ def _yt_video_id(url):
         raise ValueError("ye YouTube link nahi lagta — sahi link chipkao")
     return m.group(1)
 
-def _fetch_transcript(video_id):
+_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+       "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+# 18 Dec ko test mein chala hua instance pehle; baaki backup.
+_INVIDIOUS_SEED = [
+    "https://yt.chocolatemoo53.com",
+    "https://inv.nadeko.net",
+    "https://invidious.nerdvpn.de",
+    "https://invidious.tiekoetter.com",
+]
+
+def _http_get(url, timeout=20):
+    req = urllib.request.Request(url, headers={"User-Agent": _UA})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read()
+
+def _invidious_instances():
+    """Seed + api.invidious.io ki taaza list (https wale), dohra hata kar."""
+    out = list(_INVIDIOUS_SEED)
+    env = os.environ.get("INVIDIOUS_INSTANCES", "")
+    for u in env.split(","):
+        u = u.strip().rstrip("/")
+        if u and u not in out:
+            out.insert(0, u)
+    try:
+        data = json.loads(_http_get("https://api.invidious.io/instances.json",
+                                    timeout=10))
+        for _name, info in data:
+            uri = (info.get("uri") or "").rstrip("/")
+            if info.get("type") == "https" and uri and uri not in out:
+                out.append(uri)
+    except Exception:
+        pass  # list na mile to seed hi kaafi hai
+    return out[:8]
+
+def _parse_vtt(raw):
+    """WebVTT (auto-caption rolling wala) -> saaf ek-line transcript."""
+    text = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else raw
+    lines = []
+    for line in text.splitlines():
+        line = line.strip()
+        if (not line or "-->" in line
+                or line.startswith(("WEBVTT", "Kind:", "Language:", "NOTE"))):
+            continue
+        line = re.sub(r"<[^>]+>", "", line).strip()
+        if line and not re.fullmatch(r"\d+", line):
+            lines.append(line)
+    out = []
+    for line in lines:  # rolling caption: agla pichhle ka extension hota hai
+        if out and (line.startswith(out[-1]) or out[-1].startswith(line)):
+            if len(line) > len(out[-1]):
+                out[-1] = line
+            continue
+        if out and line == out[-1]:
+            continue
+        out.append(line)
+    return " ".join(" ".join(out).split())
+
+def _fetch_transcript_invidious(video_id):
+    """Invidious instance se caption. (text, lang, title, dur, source)"""
+    errors = []
+    for base in _invidious_instances():
+        try:
+            data = json.loads(_http_get(f"{base}/api/v1/captions/{video_id}",
+                                        timeout=15))
+            caps = data.get("captions") or []
+            if not caps:
+                errors.append(f"{base}: caption list khaali")
+                continue
+            caps.sort(key=lambda c: (0 if (c.get("languageCode") or "")
+                                     .startswith("hi") else 1))
+            cap = caps[0]
+            lang = "hi" if (cap.get("languageCode") or "").startswith("hi") else "en"
+            raw = _http_get(urljoin(base + "/", cap["url"]), timeout=40)
+            full = _parse_vtt(raw)
+            if len(full) < 200:
+                errors.append(f"{base}: transcript bahut chhota")
+                continue
+            title, dur = "", 0
+            try:
+                meta = json.loads(_http_get(
+                    f"{base}/api/v1/videos/{video_id}"
+                    "?fields=title,lengthSeconds", timeout=15))
+                title = (meta.get("title") or "").strip()
+                dur = float(meta.get("lengthSeconds") or 0)
+            except Exception:
+                pass
+            host = urlparse(base).netloc
+            return full, lang, title, dur, f"invidious:{host}"
+        except Exception as e:
+            errors.append(f"{base}: {type(e).__name__}")
+    raise RuntimeError("Invidious se caption nahi mila (" +
+                       "; ".join(errors[:4]) + ")")
+
+def _fetch_transcript_ytdlp(video_id):
     """yt-dlp se caption json3 lao. (text, language, title, duration_sec)"""
     with tempfile.TemporaryDirectory() as td:
-        cmd = ["yt-dlp", "--skip-download", "--write-subs", "--write-auto-subs",
+        import sys
+        cmd = [sys.executable, "-m", "yt_dlp", "--skip-download",
+               "--write-subs", "--write-auto-subs",
                "--sub-langs", "hi,hi-IN,en,en-IN", "--sub-format", "json3",
                "--no-playlist", "--socket-timeout", "30", "--no-simulate",
                "--print", "%(title)s\t%(duration)s",
                "-o", os.path.join(td, "sub.%(ext)s"),
                f"https://www.youtube.com/watch?v={video_id}"]
         if os.environ.get("YT_NO_CHECK_CERT"):
-            cmd.insert(1, "--no-check-certificates")
+            cmd.insert(3, "--no-check-certificates")
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=240)
         files = sorted(_glob.glob(os.path.join(td, "sub.*.json3")))
         if not files:
@@ -221,6 +324,24 @@ def _fetch_transcript(video_id):
         if len(full) < 200:
             raise RuntimeError("transcript bahut chhota mila — is video se sawaal nahi ban sakta")
         return full, lang, title.strip(), vdur
+
+def _fetch_transcript(video_id):
+    """Pehle Invidious (cloud IP par chalta hai), fail ho to yt-dlp.
+    (text, language, title, duration_sec, source)"""
+    inv_msg = ""
+    try:
+        return _fetch_transcript_invidious(video_id)
+    except Exception as e:
+        inv_msg = str(e)
+        print(f"invidious fail: {inv_msg} — yt-dlp try", flush=True)
+    try:
+        full, lang, title, dur = _fetch_transcript_ytdlp(video_id)
+        return full, lang, title, dur, "yt-dlp"
+    except Exception as yt_err:
+        raise RuntimeError(
+            "is video ka caption/transcript nahi mila. Video mein caption "
+            "band ho sakta hai, ya YouTube ne server roka hai. "
+            f"[invidious: {inv_msg[:250]}] [yt-dlp: {str(yt_err)[:250]}]")
 
 def _clean_answer(a):
     a = re.sub(r"\[.*?\]", "", a)
@@ -277,10 +398,10 @@ def transcript_to_qa(full):
 
 def youtube_qa(url):
     vid = _yt_video_id(url)
-    full, lang, title, dur = _fetch_transcript(vid)
+    full, lang, title, dur, source = _fetch_transcript(vid)
     qa = transcript_to_qa(full)
     text = "\n".join(f"सवाल। {x['q']} जवाब। {x['a']}" for x in qa)
-    return {"ok": True, "video_id": vid, "title": title,
+    return {"ok": True, "video_id": vid, "title": title, "source": source,
             "duration_seconds": int(dur), "language": lang,
             "transcript_chars": len(full), "sawaal_count": len(qa),
             "qa": qa, "text": text,

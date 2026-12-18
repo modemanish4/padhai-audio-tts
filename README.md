@@ -63,5 +63,32 @@ ke baad hoga; fallback local test PASS hai.
 - Sach seema: auto-caption mein shabd galat hote hain (बर्मा→बड़मा,
   पड़ोसिन→परोसिन), kuch jawaab adhoore/extra line ke saath hain —
   sunne se pehle dekhna zaroori. Jis video mein caption band hai wahan
-  nahi chalega. Render (cloud IP) par YouTube rok sakta hai — deploy ke
-  baad asal test zaroori, tab tak live PASS ka daava nahi.
+  nahi chalega.
+
+## YouTube Q&A fallback (18 Dec 2026, live fail ke baad)
+- Live test FAIL hua: Render cloud IP par yt-dlp ko YouTube ne
+  `403 Forbidden` diya, caption nahi mila.
+- Doosre raaste test kiye (wahi video wf1reiFuido):
+  - yt-dlp player_client android/ios/tv/web_embedded/mweb — sab
+    "Sign in to confirm you're not a bot", default client hi chala
+    (local par). Client badalna ilaaj nahi.
+  - Innertube API seedha — LOGIN_REQUIRED / 400, caption track nahi.
+  - timedtext direct — khaali jawab (ab token chahiye).
+  - Piped public instances (9 test) — band/502/bot-block, ek bhi nahi chala.
+  - **Invidious public instance CHALA**: yt.chocolatemoo53.com se
+    Hindi auto-caption VTT mila (553,716 bytes), rolling-duplicate
+    saaf karke 42,051 akshar transcript, **32 sawaal-jawaab** —
+    yt-dlp wale result ke barabar.
+- Ab server ka kram: **pehle Invidious** (seed instance +
+  api.invidious.io ki taaza list se kul 8 tak, Hindi caption pehle),
+  fail ho to **yt-dlp fallback**. Jawab mein `source` field batata
+  hai caption kahan se aaya (`invidious:<host>` ya `yt-dlp`).
+  `INVIDIOUS_INSTANCES` env se apna instance sabse pehle rakh sakte ho.
+- Local HTTP test PASS: POST /youtube-qa wahi link → ok, 32 sawaal,
+  3.5 second, source invidious:yt.chocolatemoo53.com. Galat video par
+  sach Hindi error (dono raaston ki wajah ke saath).
+- Sach seema: public Invidious instance kabhi band/block ho sakta hai
+  (list se doosra apne aap try hota hai). Render par deploy ke baad
+  live test phir zaroori hai — caption instance ke server se aata hai
+  isliye cloud IP wala 403 yahan nahi lagna chahiye, lekin live PASS
+  deploy ke baad hi kahenge.
