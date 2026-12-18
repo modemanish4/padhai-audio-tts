@@ -46,6 +46,18 @@ offline fallback. X-Engine header batata hai kaunsi voice lagi (edge/piper).
 Local VM proxy websocket rokta hai isliye edge ka asal test Render deploy
 ke baad hoga; fallback local test PASS hai.
 
+## Teacher prosody update (18 Dec 2026)
+Voice ab ek chaal mein nahi bolti — teacher ki tarah: sawaal number zor
+se (pitch +3Hz), sawaal unchi pitch (+6Hz) aur halki tez awaaz mein,
+phir 0.5 second sochne ka rukna, jawaab shaant neechi pitch (-3Hz) aur
+dheere (0.92x) taaki yaad baithe, jawaab ke baad 0.4 second chuppi.
+Default voice Madhur (male, Manish ka chuna). Sample compare:
+`~/workspace/your_files/class-audio/voice-teacher-samples/` — A flat
+24.4s, B teacher 30.4s (chuna), C mild 28.4s, wahi 3 sawaal-jawaab.
+Sach seema: sample live server ke hisso + pitch badal kar banaya gaya
+hai (VM se edge seedha band hai); asal edge pitch Render deploy ke baad
+hi sunai dega, isliye deploy ke baad ek sample phir sunna zaroori hai.
+
 ## YouTube link -> Sawaal-Jawaab (18 Dec 2026)
 - `POST /youtube-qa` body `{"url":"https://www.youtube.com/live/..."}` →
   `{"ok":true,"title":...,"duration_seconds":...,"language":"hi",

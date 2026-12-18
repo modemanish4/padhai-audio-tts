@@ -39,7 +39,7 @@ VOICES = {
     "joe":        {"file": "en_US-joe-medium.onnx",        "name": "Joe",        "gender": "male",   "language": "English", "lang_code": "en-US"},
     "kristin":    {"file": "en_US-kristin-medium.onnx",    "name": "Kristin",    "gender": "female", "language": "English", "lang_code": "en-US"},
 }
-DEFAULT_VOICE = "swara"
+DEFAULT_VOICE = "madhur"  # Manish ka chuna male teacher voice
 PORT = int(os.environ.get("PORT", "10000"))
 MAX_CHARS = int(os.environ.get("MAX_CHARS", "60000"))
 MAX_LOADED_VOICES = 2          # Render free RAM 512MB surakshit
@@ -99,24 +99,86 @@ def _edge_rate(speed):
     pct = int(round((max(0.5, min(2.0, speed)) - 1.0) * 100))
     return f"{pct:+d}%"
 
-async def _edge_collect(text, speed, voice_id):
+async def _edge_collect(text, speed, voice_id, pitch="+0Hz", volume="+0%"):
     import edge_tts
     out = bytearray()
     comm = edge_tts.Communicate(text, EDGE_VOICES[voice_id], rate=_edge_rate(speed),
+                                pitch=pitch, volume=volume,
                                 connect_timeout=10, receive_timeout=60, max_retries=1)
     async for msg in comm.stream():
         if msg["type"] == "audio":
             out += msg["data"]
-    if len(out) < 1000:
+    if len(out) < 500:
         raise RuntimeError("edge-tts se audio nahi aaya")
     return bytes(out)
 
+# Teacher prosody (18 Dec, Manish: human teacher jaisi voice, boring na lage):
+# sawaal number saaf zor se, sawaal unchi pitch + halki tez awaaz mein taaki
+# dhyaan jaye, phir sochne ka natural rukna, jawaab shaant neechi pitch aur
+# dheere taaki yaad baithe. Baaki line beech ki natural chaal.
+# (speed guna, pitch, volume, baad mein chuppi second)
+_PROSODY = {
+    "num":   (0.97, "+3Hz", "+5%", 0.18),
+    "q":     (0.95, "+6Hz", "+8%", 0.50),
+    "a":     (0.92, "-3Hz", "+0%", 0.40),
+    "other": (0.96, "+0Hz", "+0%", 0.25),
+}
+_NUM_RE = re.compile(r"^(सवाल|प्रश्न|Question)\s+\S+[।.]?$", re.I)
+_ANS_RE = re.compile(r"^(सही जवाब|जवाब|उत्तर|Answer)\b", re.I)
+
+def _prosody_segments(text):
+    """Text ko (hissa, kism) mein baanto — sawaal/jawaab pehchan ke saath."""
+    sents = [s.strip() for s in re.split(r"(?<=[।.!?])\s+", text.strip()) if s.strip()]
+    segs, in_answer = [], False
+    for s in sents:
+        if _NUM_RE.match(s):
+            kind, in_answer = "num", False
+        elif s.endswith("?"):
+            kind, in_answer = "q", False
+        elif _ANS_RE.match(s):
+            kind, in_answer = "a", True
+        elif in_answer:
+            kind = "a"  # jawaab ki agli line bhi shaant chaal mein
+        else:
+            kind = "other"
+        # bahut lambi line ko comma par todo taaki saans natural lage
+        if len(s) > 180:
+            for piece in re.split(r"(?<=[,;])\s+", s):
+                if piece.strip():
+                    segs.append((piece.strip(), kind))
+        else:
+            segs.append((s, kind))
+    return segs or [(text.strip(), "other")]
+
+_silence_cache = {}
+def _silence_mp3(sec):
+    if sec not in _silence_cache:
+        enc = lameenc.Encoder()
+        enc.set_bit_rate(48); enc.set_in_sample_rate(24000)
+        enc.set_channels(1); enc.set_quality(5)
+        _silence_cache[sec] = enc.encode(b"\x00\x00" * int(24000 * sec)) + enc.flush()
+    return _silence_cache[sec]
+
+async def _edge_teacher(text, speed, voice_id):
+    segs = _prosody_segments(text)
+    sem = asyncio.Semaphore(6)  # ek saath 6 hisse — tez, lekin server par bojh nahi
+    async def one(seg, kind):
+        mul, pitch, vol, _pause = _PROSODY[kind]
+        async with sem:
+            return await _edge_collect(seg, speed * mul, voice_id, pitch, vol)
+    parts = await asyncio.gather(*(one(s, k) for s, k in segs))
+    out = bytearray()
+    for (_s, kind), part in zip(segs, parts):
+        out += part
+        out += _silence_mp3(_PROSODY[kind][3])
+    return bytes(out)
+
 def edge_mp3(text, speed, voice_id):
-    """Professional voice try karo; fail ho to None (Piper fallback chalega)."""
+    """Professional teacher voice try karo; fail ho to None (Piper fallback)."""
     if voice_id not in EDGE_VOICES or os.environ.get("EDGE_OFF"):
         return None
     try:
-        return asyncio.run(asyncio.wait_for(_edge_collect(text, speed, voice_id),
+        return asyncio.run(asyncio.wait_for(_edge_teacher(text, speed, voice_id),
                                             timeout=EDGE_TIMEOUT + len(text) / 40))
     except Exception as e:
         print(f"edge-tts fail ({voice_id}): {type(e).__name__} — Piper fallback", flush=True)
@@ -137,7 +199,7 @@ def synth_chunks_mp3(text, speed=1.0, voice_id=DEFAULT_VOICE):
 
 def text_to_mp3(text, speed=1.0, voice_id=DEFAULT_VOICE):
     global _cache_bytes
-    key = hashlib.sha256(f"{voice_id}|{speed}|{text}".encode()).hexdigest()
+    key = hashlib.sha256(f"teacher2|{voice_id}|{speed}|{text}".encode()).hexdigest()
     if key in _cache:
         _cache.move_to_end(key)
         return _cache[key], True, "cache"
