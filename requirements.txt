@@ -1,3 +1,4 @@
 piper-tts
 lameenc
 edge-tts
+yt-dlp

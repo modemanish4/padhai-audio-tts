@@ -160,6 +160,133 @@ def stream_mp3(text, speed, voice_id):
             mp3 = b"".join(synth_chunks_mp3(chunk, speed, voice_id))
         yield mp3
 
+# ---------- YouTube link -> transcript -> sawaal-jawaab ----------
+# yt-dlp se auto/manual caption (Hindi pehle, phir English), master ki
+# extra baat (comment/share/like/namaste) hata kar sawaal-jawaab hisse.
+# Card/API key nahi. Sach seema: kuch video par caption hota hi nahi,
+# aur cloud server ka IP YouTube kabhi rok bhi sakta hai — tab sach
+# error jayega, jhootha sawaal nahi banega.
+import subprocess, tempfile, glob as _glob
+
+_YT_ID = re.compile(r"(?:youtube\.com/(?:watch\?v=|live/|shorts/|embed/)|youtu\.be/)([A-Za-z0-9_-]{6,20})")
+_JUNK = re.compile(
+    r"कमेंट|शेयर कर|लाइक कर|सब्सक्राइब|WhatsApp|Telegram|स्टेटस|नमस्ते|स्वागत है|"
+    r"देख पा रहे|सुन पा रहे|यस लिख|चैलेंज एक्सेप्ट|जोश|पोल में|नोट्स मिल|"
+    r"comment|share kar|like kar|subscribe", re.I)
+_QSTART = re.compile(r"(?:प्रश्न है|अगला क्वेश्चन|अगला प्रश्न|सवाल है|क्वेश्चन है)\s*(?:बच्चों|कि)?\s*")
+
+def _yt_video_id(url):
+    m = _YT_ID.search(url or "")
+    if not m:
+        raise ValueError("ye YouTube link nahi lagta — sahi link chipkao")
+    return m.group(1)
+
+def _fetch_transcript(video_id):
+    """yt-dlp se caption json3 lao. (text, language, title, duration_sec)"""
+    with tempfile.TemporaryDirectory() as td:
+        cmd = ["yt-dlp", "--skip-download", "--write-subs", "--write-auto-subs",
+               "--sub-langs", "hi,hi-IN,en,en-IN", "--sub-format", "json3",
+               "--no-playlist", "--socket-timeout", "30", "--no-simulate",
+               "--print", "%(title)s\t%(duration)s",
+               "-o", os.path.join(td, "sub.%(ext)s"),
+               f"https://www.youtube.com/watch?v={video_id}"]
+        if os.environ.get("YT_NO_CHECK_CERT"):
+            cmd.insert(1, "--no-check-certificates")
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=240)
+        files = sorted(_glob.glob(os.path.join(td, "sub.*.json3")))
+        if not files:
+            err = (p.stderr or p.stdout or "")[-400:]
+            raise RuntimeError("is video ka caption/transcript nahi mila. "
+                               "Video mein caption band ho sakta hai, ya YouTube ne server roka hai. " + err)
+        # Hindi pehle
+        files.sort(key=lambda f: (0 if ".hi" in f else 1, f))
+        path = files[0]
+        lang = "hi" if ".hi" in path else "en"
+        data = json.load(open(path, encoding="utf-8"))
+        texts, dur = [], 0
+        for e in data.get("events", []):
+            dur = max(dur, (e.get("tStartMs", 0) + e.get("dDurationMs", 0)) / 1000)
+            for s in e.get("segs", []) or []:
+                if s.get("utf8"):
+                    texts.append(s["utf8"])
+        full = " ".join("".join(texts).split())
+        title, vdur = "", dur
+        for line in (p.stdout or "").splitlines():
+            if "\t" in line:
+                title, _, d = line.partition("\t")
+                try:
+                    vdur = float(d) or dur
+                except ValueError:
+                    pass
+        if len(full) < 200:
+            raise RuntimeError("transcript bahut chhota mila — is video se sawaal nahi ban sakta")
+        return full, lang, title.strip(), vdur
+
+def _clean_answer(a):
+    a = re.sub(r"\[.*?\]", "", a)
+    a = re.sub(r"^(तो बच्चों|बच्चों|तो|यानी कि|बिल्कुल सही बात है[।,]?\s*)+", "", a.strip())
+    a = re.sub(r"ऑप्शन नंबर [एबीसीडीABCD][।,]?\s*$", "", a).strip()
+    return a
+
+def transcript_to_qa(full):
+    """Transcript se sawaal-jawaab hisse. Pehle 'प्रश्न है' wale pakke hisse,
+    na milein to '?' wale sawaal + agla jawaab. Extra baat hatao."""
+    qa, seen = [], set()
+    parts = _QSTART.split(full)
+    for part in parts[1:]:
+        part = part.strip()
+        m = re.search(r"[?।]", part)
+        if not m or m.start() < 8 or m.start() > 260:
+            continue
+        q = part[:m.start() + 1].strip()
+        rest = part[m.start() + 1:].strip()
+        # jawaab: agle 1-2 sentence, junk/agle sawaal se pehle tak
+        sents = [s.strip() for s in re.split(r"(?<=[।?])\s+", rest) if s.strip()]
+        ans_parts = []
+        for s in sents[:3]:
+            if _JUNK.search(s) or _QSTART.search(s):
+                break
+            if "?" in s or "बताइए" in s or "बताओ" in s:
+                continue  # sawaal dohrana jawaab nahi hai
+            ans_parts.append(s)
+            if len(" ".join(ans_parts)) > 160:
+                break
+        a = _clean_answer(" ".join(ans_parts))
+        key = q[:60]
+        if a and len(a) > 3 and key not in seen and not _JUNK.search(q):
+            seen.add(key)
+            qa.append({"q": q, "a": a[:400]})
+    if len(qa) < 5:  # pakke hisse kam — '?' wala rasta
+        sents = [s.strip() for s in re.split(r"(?<=[।?])\s+", full) if len(s.strip()) > 8]
+        for i, s in enumerate(sents):
+            if "?" not in s or len(s) > 220 or _JUNK.search(s):
+                continue
+            ans = ""
+            for nxt in sents[i + 1:i + 3]:
+                if _JUNK.search(nxt) or "?" in nxt:
+                    break
+                ans = (ans + " " + nxt).strip()
+                if len(ans) > 160:
+                    break
+            a = _clean_answer(ans)
+            key = s[:60]
+            if a and len(a) > 3 and key not in seen:
+                seen.add(key)
+                qa.append({"q": s, "a": a[:400]})
+    return qa
+
+def youtube_qa(url):
+    vid = _yt_video_id(url)
+    full, lang, title, dur = _fetch_transcript(vid)
+    qa = transcript_to_qa(full)
+    text = "\n".join(f"सवाल। {x['q']} जवाब। {x['a']}" for x in qa)
+    return {"ok": True, "video_id": vid, "title": title,
+            "duration_seconds": int(dur), "language": lang,
+            "transcript_chars": len(full), "sawaal_count": len(qa),
+            "qa": qa, "text": text,
+            "note": "Caption se bana hai — kuch shabd galat ho sakte hain, "
+                    "sawaal-jawaab sunne se pehle ek baar dekh lo."}
+
 def _check(text, voice_id):
     if not text:
         raise ValueError("text khaali hai")
@@ -216,6 +343,13 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._json(404, {"ok": False, "error": "ye raasta nahi hai"})
     def do_POST(self):
+        if urlparse(self.path).path == "/youtube-qa":
+            try:
+                data = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+                self._json(200, youtube_qa((data.get("url") or "").strip()))
+            except Exception as e:
+                self._json(400, {"ok": False, "error": str(e)[:600]})
+            return
         if urlparse(self.path).path != "/tts":
             self._json(404, {"ok": False, "error": "ye raasta nahi hai"}); return
         try:

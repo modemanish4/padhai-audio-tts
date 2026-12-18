@@ -45,3 +45,23 @@ Aria/Guy/Jenny English — free, bina key/card), fail/timeout par Piper
 offline fallback. X-Engine header batata hai kaunsi voice lagi (edge/piper).
 Local VM proxy websocket rokta hai isliye edge ka asal test Render deploy
 ke baad hoga; fallback local test PASS hai.
+
+## YouTube link -> Sawaal-Jawaab (18 Dec 2026)
+- `POST /youtube-qa` body `{"url":"https://www.youtube.com/live/..."}` →
+  `{"ok":true,"title":...,"duration_seconds":...,"language":"hi",
+    "transcript_chars":...,"sawaal_count":...,"qa":[{"q":...,"a":...}],
+    "text":"सवाल। ... जवाब। ..."}` — tool is text se Q&A card/audio banaye.
+- Rasta: yt-dlp se auto/manual caption (Hindi pehle, phir English) json3,
+  master ki extra baat (comment/share/like/namaste) hata kar
+  "प्रश्न है/अगला क्वेश्चन" wale hisso se sawaal-jawaab; na milein to
+  "?" wale sawaal + agla jawaab. Card/API key nahi.
+- Asal test (18 Dec, is VM par): Manish ka link
+  youtube.com/live/wf1reiFuido (Sipahi ki Maa, Hindi Class 12 Ch 8) —
+  transcript MILA, 48.8 minute video, 42,146 akshar Hindi caption,
+  32 sawaal-jawaab bane, ~6 second mein. youtube-transcript-api is VM
+  ke IP par YouTube ne block kiya (RequestBlocked), yt-dlp chala.
+- Sach seema: auto-caption mein shabd galat hote hain (बर्मा→बड़मा,
+  पड़ोसिन→परोसिन), kuch jawaab adhoore/extra line ke saath hain —
+  sunne se pehle dekhna zaroori. Jis video mein caption band hai wahan
+  nahi chalega. Render (cloud IP) par YouTube rok sakta hai — deploy ke
+  baad asal test zaroori, tab tak live PASS ka daava nahi.
