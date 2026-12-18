@@ -28,3 +28,13 @@ Sach seema: Render free server 15 minute khaali rehne par so jaata hai, pehli re
 3. Flow: sawaal-jawaab text Part-wise (10-15 sawaal) POST `/tts` → MP3 blob → player mein play + Library save + download. Progress: "Part 1/5 ban raha hai...".
 4. Fail ho (server soya/network) to saaf Hindi wajah + **phone voice fallback** apne aap pesh — padhai ruke nahi.
 5. English chapter ke liye baad mein English Piper voice jod sakte hain (alag file, wahi server).
+
+## Update 18 Dec — 6 voice + fast
+Voices: pratham (Hindi male), priyamvada (Hindi female), rohan (Hindi male),
+amy (English female, low=tez), joe (English male), kristin (English female).
+Fast: ONNX thread=1, sentence chunk, encode quality 9, 48kbps, result cache,
+GET /tts-stream (chunked, pehla tukda turant), max 2 voice RAM mein.
+Sach: Render free CPU bahut chhota hai — warm request par bhi generation
+audio se dheema ho sakta hai; streaming + Part-wise + cache hi asal ilaaj hai.
+Int8 quantize test kiya, ulta 3-4x dheema nikla, nahi lagaya.
+Hindi low/x-low voice Piper mein hai hi nahi, sirf medium.
