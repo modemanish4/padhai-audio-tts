@@ -99,56 +99,184 @@ def _edge_rate(speed):
     pct = int(round((max(0.5, min(2.0, speed)) - 1.0) * 100))
     return f"{pct:+d}%"
 
+_MP3_BITRATES = {  # MPEG Layer III bitrate table (kbps), index 1-14
+    1: [32,40,48,56,64,80,96,112,128,160,192,224,256,320],
+    2: [8,16,24,32,40,48,56,64,80,96,112,128,144,160],
+    0: [8,16,24,32,40,48,56,64,80,96,112,128,144,160],
+}
+_MP3_RATES = {3: [44100,48000,32000], 2: [22050,24000,16000], 0: [11025,12000,8000]}
+
+def _mp3_trim(mp3, start_sec, end_sec):
+    """MP3 ko bolne wale hisse tak kaato. Edge har hisse ke aage-peeche
+    ~0.2s + ~1s khaali chuppi deta hai (18 Dec naapa: 5.09s hisse mein
+    asal bolna sirf 3.54s tak) — yahi lambi dead-air voice ko boring aur
+    dheema banati thi. Frame parse na ho to asal audio waisa hi do."""
+    frames, i, t = [], 0, 0.0
+    while i + 4 <= len(mp3):
+        if mp3[i] != 0xFF or (mp3[i+1] & 0xE0) != 0xE0:
+            i += 1; continue
+        ver = (mp3[i+1] >> 3) & 3
+        layer = (mp3[i+1] >> 1) & 3
+        br_idx, sr_idx = (mp3[i+2] >> 4) & 15, (mp3[i+2] >> 2) & 3
+        pad = (mp3[i+2] >> 1) & 1
+        if ver == 1 or layer != 1 or br_idx in (0, 15) or sr_idx == 3:
+            i += 1; continue
+        br = _MP3_BITRATES[ver if ver in _MP3_BITRATES else 0][br_idx-1] * 1000
+        sr = _MP3_RATES[ver][sr_idx]
+        spf = 1152 if ver == 3 else 576  # samples per frame, Layer III
+        size = (spf // 8) * br // sr + pad
+        if size < 4 or i + size > len(mp3):
+            break
+        frames.append((i, size, t, spf / sr)); t += spf / sr; i += size
+    if not frames or end_sec <= start_sec:
+        return mp3
+    keep = [mp3[o:o+s] for o, s, ft, fd in frames
+            if ft + fd > start_sec and ft < end_sec]
+    return b"".join(keep) if keep else mp3
+
 async def _edge_collect(text, speed, voice_id, pitch="+0Hz", volume="+0%"):
     import edge_tts
-    out = bytearray()
-    comm = edge_tts.Communicate(text, EDGE_VOICES[voice_id], rate=_edge_rate(speed),
-                                pitch=pitch, volume=volume,
-                                connect_timeout=10, receive_timeout=60, max_retries=1)
+    out, first, last_end = bytearray(), None, None
+    kwargs = dict(rate=_edge_rate(speed), pitch=pitch, volume=volume,
+                  connect_timeout=10, receive_timeout=60, max_retries=1)
+    try:
+        comm = edge_tts.Communicate(text, EDGE_VOICES[voice_id],
+                                    boundary="WordBoundary", **kwargs)
+    except TypeError:  # purana edge-tts: boundary param nahi hai
+        comm = edge_tts.Communicate(text, EDGE_VOICES[voice_id], **kwargs)
     async for msg in comm.stream():
         if msg["type"] == "audio":
             out += msg["data"]
+        elif msg["type"] in ("WordBoundary", "SentenceBoundary"):
+            off = msg.get("offset", 0) / 1e7  # 100-nanosecond unit -> second
+            dur = msg.get("duration", 0) / 1e7
+            if first is None:
+                first = off
+            last_end = max(last_end or 0, off + dur)
     if len(out) < 500:
         raise RuntimeError("edge-tts se audio nahi aaya")
+    if first is not None and last_end:
+        # Bolne se 0.03s pehle se, khatam hone ke 0.10s baad tak rakho —
+        # baaki khaali chuppi kaato, rukna hum apna socha hua jodte hain.
+        return _mp3_trim(bytes(out), max(0.0, first - 0.03), last_end + 0.10)
     return bytes(out)
 
-# Teacher prosody (18 Dec, Manish: human teacher jaisi voice, boring na lage):
-# sawaal number saaf zor se, sawaal unchi pitch + halki tez awaaz mein taaki
-# dhyaan jaye, phir sochne ka natural rukna, jawaab shaant neechi pitch aur
-# dheere taaki yaad baithe. Baaki line beech ki natural chaal.
-# (speed guna, pitch, volume, baad mein chuppi second)
-_PROSODY = {
-    "num":   (0.97, "+3Hz", "+5%", 0.18),
-    "q":     (0.95, "+6Hz", "+8%", 0.50),
-    "a":     (0.92, "-3Hz", "+0%", 0.40),
-    "other": (0.96, "+0Hz", "+0%", 0.25),
+# Teacher prosody PRO v3 (18 Dec shaam, Manish: "voice pro level ka banao,
+# taaki koi bhi mera plan purchase kare; boring flat bilkul nahi"):
+# - Sawaal mein UTHAAN: clause-dar-clause pitch upar jaati hai, aakhiri
+#   clause sabse uncha — teacher ki tarah dhyaan kheenchta hai.
+# - "Sahi jawaab hai," alag halki uthaan se, phir asal jawaab SHAANT,
+#   neechi pitch, dheere — taaki yaad baithe. Jawaab ke clause pitch
+#   dheere-dheere neeche (natural declination), flat nahi.
+# - Har sawaal mein halki deterministic variation (±2Hz) — har sawaal
+#   ek hi robotic chaal mein nahi bolta, insaan jaisa lagta hai.
+# - Ank/saal/taareekh wale hisse extra dheere — shabd saaf sunai dein.
+# - Sawaal ke baad 0.75s sochne ka rukna, jawaab ke baad 0.55s — student
+#   ko sochne aur yaad karne ka samay milta hai, ghadi-ghadi nahi bhagta.
+# - Screen ke nishan (* # emoji URL) awaaz mein nahi bolte.
+# Profile per voice: male (Madhur) ki pitch range female (Swara) se alag
+# rakhi hai taaki dono natural lagein, nakli uncha-neecha na lage.
+# (speed guna, pitch Hz, volume %, baad mein chuppi second)
+_PROFILES = {
+    "male": {    # Madhur / Guy
+        "num":     (0.96, +5,  +6,  0.22),
+        "q":       (0.98, +11, +10, 0.75),
+        "a_intro": (0.95, +2,  +4,  0.12),
+        "a":       (0.90, -4,  +2,  0.55),
+        "other":   (0.97, 0,   0,   0.30),
+    },
+    "female": {  # Swara / Aria / Jenny — awaaz Madhur se halki aati hai
+        # (naapa: mean -22dB banam -17.5dB), isliye volume upar rakha hai
+        # taaki dono voice ek barabar zor se sunai dein, phone par dabey nahi.
+        "num":     (0.96, +4,  +26, 0.22),
+        "q":       (0.98, +9,  +30, 0.75),
+        "a_intro": (0.95, +2,  +24, 0.12),
+        "a":       (0.90, -3,  +22, 0.55),
+        "other":   (0.97, 0,   +20, 0.30),
+    },
 }
+_FEMALE_EDGE = {"swara", "priyamvada", "amy", "kristin"}
 _NUM_RE = re.compile(r"^(सवाल|प्रश्न|Question)\s+\S+[।.]?$", re.I)
-_ANS_RE = re.compile(r"^(सही जवाब|जवाब|उत्तर|Answer)\b", re.I)
+_ANS_RE = re.compile(r"^(सही जवाब|जवाब|उत्तर|Answer)\b\s*(है|is)?\s*[,，:：]?\s*", re.I)
+_DIGIT_RE = re.compile(r"[0-9०-९]")
+_Q_VARIATION = (0, 2, -1, 1)  # har sawaal ki halki alag uthaan (Hz)
+
+def _speech_clean(text):
+    """Screen wale nishan hatao taaki awaaz mein faltu na bole."""
+    t = re.sub(r"https?://\S+", " ", text)
+    t = re.sub(r"[*#`~_>|\\]", " ", t)
+    t = re.sub(r"[\U0001F000-\U0001FAFF☀-➿️]", " ", t)
+    t = t.replace("—", ", ").replace("–", ", ").replace(" - ", ", ")
+    t = re.sub(r"([।.!?])\1+", r"\1", t)
+    return re.sub(r"\s+", " ", t).strip()
+
+def _clauses(s, limit):
+    """Lambi line ko comma par todo — saans natural, contour milega."""
+    if len(s) <= limit:
+        return [s]
+    out, cur = [], ""
+    for piece in re.split(r"(?<=[,;])\s+", s):
+        if cur and len(cur) + len(piece) + 1 > limit:
+            out.append(cur); cur = piece
+        else:
+            cur = (cur + " " + piece).strip()
+    if cur:
+        out.append(cur)
+    return out
 
 def _prosody_segments(text):
-    """Text ko (hissa, kism) mein baanto — sawaal/jawaab pehchan ke saath."""
-    sents = [s.strip() for s in re.split(r"(?<=[।.!?])\s+", text.strip()) if s.strip()]
-    segs, in_answer = [], False
+    """Text ko (hissa, kism, clause_index, clause_kul, sawaal_index) mein
+    baanto. Kism: num / q / a_intro / a / other."""
+    text = _speech_clean(text)
+    sents = [s.strip() for s in re.split(r"(?<=[।.!?])\s+", text) if s.strip()]
+    segs, in_answer, q_idx = [], False, -1
     for s in sents:
         if _NUM_RE.match(s):
-            kind, in_answer = "num", False
+            segs.append((s, "num", 0, 1, q_idx)); in_answer = False
         elif s.endswith("?"):
-            kind, in_answer = "q", False
+            q_idx += 1; in_answer = False
+            cls = _clauses(s, 70)
+            for i, c in enumerate(cls):
+                segs.append((c, "q", i, len(cls), q_idx))
         elif _ANS_RE.match(s):
-            kind, in_answer = "a", True
+            in_answer = True
+            m = _ANS_RE.match(s)
+            intro, rest = s[:m.end()].strip(" ,"), s[m.end():].strip()
+            if rest:
+                segs.append((intro + ",", "a_intro", 0, 1, q_idx))
+                cls = _clauses(rest, 90)
+                for i, c in enumerate(cls):
+                    segs.append((c, "a", i, len(cls), q_idx))
+            else:
+                segs.append((s, "a", 0, 1, q_idx))
         elif in_answer:
-            kind = "a"  # jawaab ki agli line bhi shaant chaal mein
+            cls = _clauses(s, 90)
+            for i, c in enumerate(cls):
+                segs.append((c, "a", i, len(cls), q_idx))
         else:
-            kind = "other"
-        # bahut lambi line ko comma par todo taaki saans natural lage
-        if len(s) > 180:
-            for piece in re.split(r"(?<=[,;])\s+", s):
-                if piece.strip():
-                    segs.append((piece.strip(), kind))
-        else:
-            segs.append((s, kind))
-    return segs or [(text.strip(), "other")]
+            cls = _clauses(s, 120)
+            for i, c in enumerate(cls):
+                segs.append((c, "other", i, len(cls), q_idx))
+    return segs or [(text, "other", 0, 1, 0)]
+
+def _seg_prosody(seg, kind, ci, ctot, q_idx, voice_id):
+    """Ek hisse ki (speed guna, pitch, volume, chuppi) — contour ke saath."""
+    prof = _PROFILES["female" if voice_id in _FEMALE_EDGE else "male"]
+    mul, pitch, vol, pause = prof[kind]
+    if ctot > 1 and ci < ctot - 1:
+        pause = 0.12  # clause ke beech chhoti saans, poora rukna nahi
+    if kind == "q":
+        # Uthaan: pehla clause halka, aakhiri sabse uncha
+        pitch += round(-4 + 4 * (ci / max(1, ctot - 1))) if ctot > 1 else 0
+        pitch += _Q_VARIATION[max(0, q_idx) % len(_Q_VARIATION)]
+        mul += 0.01 * ci
+    elif kind == "a" and ctot > 1:
+        # Declination: jawaab dheere-dheere shaant hota jata hai
+        pitch += round(2 - 4 * (ci / max(1, ctot - 1)))
+        mul -= 0.01 * ci
+    if _DIGIT_RE.search(seg):
+        mul *= 0.94  # saal/ank saaf sunai dein
+    return mul, f"{pitch:+d}Hz", f"{vol:+d}%", pause
 
 _silence_cache = {}
 def _silence_mp3(sec):
@@ -161,16 +289,16 @@ def _silence_mp3(sec):
 
 async def _edge_teacher(text, speed, voice_id):
     segs = _prosody_segments(text)
-    sem = asyncio.Semaphore(6)  # ek saath 6 hisse — tez, lekin server par bojh nahi
-    async def one(seg, kind):
-        mul, pitch, vol, _pause = _PROSODY[kind]
+    sem = asyncio.Semaphore(6)  # ek saath 6 hisse — tez, server par bojh nahi
+    async def one(seg, kind, ci, ctot, q_idx):
+        mul, pitch, vol, _pause = _seg_prosody(seg, kind, ci, ctot, q_idx, voice_id)
         async with sem:
             return await _edge_collect(seg, speed * mul, voice_id, pitch, vol)
-    parts = await asyncio.gather(*(one(s, k) for s, k in segs))
+    parts = await asyncio.gather(*(one(*s) for s in segs))
     out = bytearray()
-    for (_s, kind), part in zip(segs, parts):
+    for (seg, kind, ci, ctot, q_idx), part in zip(segs, parts):
         out += part
-        out += _silence_mp3(_PROSODY[kind][3])
+        out += _silence_mp3(_seg_prosody(seg, kind, ci, ctot, q_idx, voice_id)[3])
     return bytes(out)
 
 def edge_mp3(text, speed, voice_id):
@@ -197,16 +325,33 @@ def synth_chunks_mp3(text, speed=1.0, voice_id=DEFAULT_VOICE):
             pcm += b"\x00\x00" * int(rate * 0.3)  # sawaal-jawaab beech chuppi
             yield _encode(pcm, rate)
 
+def synth_teacher_piper(text, speed, voice_id):
+    """Piper fallback par bhi teacher chaal: hisse-wise speed + rukna,
+    taaki edge fail ho to bhi voice flat boring na lage."""
+    voice = get_voice(voice_id)
+    rate = voice.config.sample_rate
+    out = bytearray()
+    with _lock:
+        for seg, kind, ci, ctot, q_idx in _prosody_segments(text):
+            mul, _pitch, _vol, pause = _seg_prosody(seg, kind, ci, ctot, q_idx, voice_id)
+            cfg = SynthesisConfig(length_scale=1.0 / max(0.5, min(2.0, speed * mul)))
+            pcm = bytearray()
+            for audio in voice.synthesize(seg, syn_config=cfg):
+                pcm += audio.audio_int16_bytes
+            pcm += b"\x00\x00" * int(rate * pause)
+            out += _encode(pcm, rate)
+    return bytes(out)
+
 def text_to_mp3(text, speed=1.0, voice_id=DEFAULT_VOICE):
     global _cache_bytes
-    key = hashlib.sha256(f"teacher2|{voice_id}|{speed}|{text}".encode()).hexdigest()
+    key = hashlib.sha256(f"teacher3pro|{voice_id}|{speed}|{text}".encode()).hexdigest()
     if key in _cache:
         _cache.move_to_end(key)
         return _cache[key], True, "cache"
     mp3 = edge_mp3(text, speed, voice_id)
     engine = "edge"
     if mp3 is None:
-        mp3 = b"".join(synth_chunks_mp3(text, speed, voice_id)); engine = "piper"
+        mp3 = synth_teacher_piper(text, speed, voice_id); engine = "piper"
     if len(mp3) <= CACHE_MAX_BYTES:
         _cache[key] = mp3; _cache_bytes += len(mp3)
         while _cache_bytes > CACHE_MAX_BYTES and len(_cache) > 1:
@@ -219,7 +364,7 @@ def stream_mp3(text, speed, voice_id):
     for chunk in split_chunks(text):
         mp3 = edge_mp3(chunk, speed, voice_id)
         if mp3 is None:
-            mp3 = b"".join(synth_chunks_mp3(chunk, speed, voice_id))
+            mp3 = synth_teacher_piper(chunk, speed, voice_id)
         yield mp3
 
 # ---------- YouTube link -> transcript -> sawaal-jawaab ----------

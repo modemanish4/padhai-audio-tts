@@ -104,3 +104,26 @@ hi sunai dega, isliye deploy ke baad ek sample phir sunna zaroori hai.
   live test phir zaroori hai — caption instance ke server se aata hai
   isliye cloud IP wala 403 yahan nahi lagna chahiye, lekin live PASS
   deploy ke baad hi kahenge.
+
+## Pro voice v3 update (18 Dec 2026 shaam)
+Manish: "voice pro level ka banao, taaki koi bhi mera plan purchase kare".
+- Sawaal mein clause-dar-clause pitch uthaan (Madhur +11Hz, Swara +9Hz),
+  har sawaal mein halki ±2Hz variation — robotic ek-chaal khatam.
+- "Sahi jawaab hai," alag halki uthaan, asal jawaab shaant neechi pitch
+  (Madhur -4Hz) aur dheere (0.90x), clause pitch dheere-dheere neeche.
+- Sawaal ke baad 0.75s sochne ka rukna, jawaab ke baad 0.55s.
+- Ank/saal wale hisse extra dheere (shabd saaf). Screen nishan
+  (* # emoji URL) awaaz mein nahi bolte.
+- **Dead-air trim:** edge har hisse ke aage-peeche ~1.26s khaali chuppi
+  deta tha (naapa: 5.09s hisse mein bolna 3.54s tak) — yahi voice ko
+  boring/dheema banata tha. Ab WordBoundary se asal bolna naapkar MP3
+  frame trim hota hai, rukna sirf socha hua rehta hai. Wahi 3 sawaal:
+  current 37.1s -> pro 29.1s (Madhur), bina baat kaate.
+- Swara ki awaaz Madhur se halki aati thi (mean -22dB banam -17.5dB
+  naapa) — female profile volume upar, dono ek barabar zor se.
+- Piper fallback par bhi hisse-wise speed + rukna (flat nahi).
+- Sample compare: `~/workspace/your_files/class-audio/voice-pro-samples/`
+  (madhur/swara current-teacher banam pro-v3). Sach seema: VM se edge
+  seedha band hai, pro sample live server ke hisso par pitch/tempo/pauses
+  badalkar banaya gaya simulation hai — asal pitch Render deploy ke baad
+  live sample se pakka hoga. Default voice Madhur hi hai.
