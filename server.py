@@ -161,6 +161,19 @@ async def _edge_collect(text, speed, voice_id, pitch="+0Hz", volume="+0%"):
         return _mp3_trim(bytes(out), max(0.0, first - 0.03), last_end + 0.10)
     return bytes(out)
 
+# Teacher prosody HUMAN v4 (20 Dec, Manish: "voice ka setting wahi rehna
+# chahiye, sirf voice ko human type ka voice banao, setting wagair wahi"):
+# setting bilkul wahi (default Madhur, 8 voice, pause ka dhancha wahi),
+# sirf awaaz aur zyada insaan jaisi:
+# - Har hisse mein halki deterministic aniyamitata (pitch ±2Hz, speed
+#   ±1.5%, volume ±2%, rukna ±0.04s) — insaan har vaakya bilkul ek
+#   jaisa nahi bolta, yahi robot-apan khatm karta hai.
+# - Sawaal: shuru halka tez, ant dheere + pitch sabse uncha + volume
+#   halka zyada — teacher dhyaan kheenchta hai.
+# - Jawaab: shuru saaf aur dheere, phir lay settle, pitch/volume
+#   dheere-dheere neeche — yaad baithta hai.
+# - Ank/saal wala hissa extra dheere + halka zor — saaf sunai de.
+# Neeche PRO v3 ke niyam bhi wahi chalte hain.
 # Teacher prosody PRO v3 (18 Dec shaam, Manish: "voice pro level ka banao,
 # taaki koi bhi mera plan purchase kare; boring flat bilkul nahi"):
 # - Sawaal mein UTHAAN: clause-dar-clause pitch upar jaati hai, aakhiri
@@ -235,7 +248,7 @@ def _prosody_segments(text):
             segs.append((s, "num", 0, 1, q_idx)); in_answer = False
         elif s.endswith("?"):
             q_idx += 1; in_answer = False
-            cls = _clauses(s, 70)
+            cls = _clauses(s, 60)
             for i, c in enumerate(cls):
                 segs.append((c, "q", i, len(cls), q_idx))
         elif _ANS_RE.match(s):
@@ -244,13 +257,13 @@ def _prosody_segments(text):
             intro, rest = s[:m.end()].strip(" ,"), s[m.end():].strip()
             if rest:
                 segs.append((intro + ",", "a_intro", 0, 1, q_idx))
-                cls = _clauses(rest, 90)
+                cls = _clauses(rest, 80)
                 for i, c in enumerate(cls):
                     segs.append((c, "a", i, len(cls), q_idx))
             else:
                 segs.append((s, "a", 0, 1, q_idx))
         elif in_answer:
-            cls = _clauses(s, 90)
+            cls = _clauses(s, 80)
             for i, c in enumerate(cls):
                 segs.append((c, "a", i, len(cls), q_idx))
         else:
@@ -259,24 +272,45 @@ def _prosody_segments(text):
                 segs.append((c, "other", i, len(cls), q_idx))
     return segs or [(text, "other", 0, 1, 0)]
 
+def _jitter(seg, q_idx, ci):
+    """Insaan jaisi halki aniyamitata — wahi text par wahi lay (deterministic),
+    lekin har hissa ek jaisa robot nahi. (pitch Hz, speed guna, volume %, rukna s)"""
+    h = int(hashlib.md5(f"{q_idx}|{ci}|{seg}".encode()).hexdigest()[:8], 16)
+    return ((h % 5) - 2,                 # pitch -2..+2 Hz
+            ((h >> 3) % 31 - 15) / 1000,  # speed -1.5%..+1.5%
+            ((h >> 8) % 5) - 2,           # volume -2..+2 %
+            ((h >> 13) % 9 - 4) / 100)    # rukna -0.04..+0.04 s
+
 def _seg_prosody(seg, kind, ci, ctot, q_idx, voice_id):
     """Ek hisse ki (speed guna, pitch, volume, chuppi) — contour ke saath."""
     prof = _PROFILES["female" if voice_id in _FEMALE_EDGE else "male"]
     mul, pitch, vol, pause = prof[kind]
+    frac = ci / max(1, ctot - 1) if ctot > 1 else 1.0  # 0=shuru, 1=ant
     if ctot > 1 and ci < ctot - 1:
-        pause = 0.12  # clause ke beech chhoti saans, poora rukna nahi
+        pause = 0.14  # clause ke beech chhoti saans, poora rukna nahi
     if kind == "q":
-        # Uthaan: pehla clause halka, aakhiri sabse uncha
-        pitch += round(-4 + 4 * (ci / max(1, ctot - 1))) if ctot > 1 else 0
+        # Uthaan: pehla clause halka, aakhiri sabse uncha; ant dheere,
+        # halka zor — teacher sawaal ke ant par dhyaan kheenchta hai
+        pitch += round(-5 + 6 * frac) if ctot > 1 else 2
         pitch += _Q_VARIATION[max(0, q_idx) % len(_Q_VARIATION)]
-        mul += 0.01 * ci
-    elif kind == "a" and ctot > 1:
-        # Declination: jawaab dheere-dheere shaant hota jata hai
-        pitch += round(2 - 4 * (ci / max(1, ctot - 1)))
-        mul -= 0.01 * ci
+        mul += 0.02 * (1 - frac) - 0.03 * frac
+        vol += round(3 * frac)
+    elif kind == "a":
+        # Declination: jawaab shuru saaf/dheere, phir shaant hota jata hai
+        if ctot > 1:
+            pitch += round(2 - 5 * frac)
+            vol += round(2 - 3 * frac)
+        mul += -0.02 * (1 - frac) + 0.01 * frac
+    elif kind == "num":
+        pitch += 1  # "सवाल तीन" halki uthaan se, dhyaan jaye
     if _DIGIT_RE.search(seg):
-        mul *= 0.94  # saal/ank saaf sunai dein
-    return mul, f"{pitch:+d}Hz", f"{vol:+d}%", pause
+        mul *= 0.93  # saal/ank saaf sunai dein
+        vol += 2     # ank par halka zor
+    jp, jm, jv, jpause = _jitter(seg, q_idx, ci)
+    if kind != "num":  # number ki lay pakki rakho, baaki insaan jaisi
+        pitch += jp; mul += jm; vol += jv
+    pause = max(0.08, pause + jpause)
+    return mul, f"{pitch:+d}Hz", f"{vol:+d}%", round(pause, 2)
 
 _silence_cache = {}
 def _silence_mp3(sec):
@@ -344,7 +378,7 @@ def synth_teacher_piper(text, speed, voice_id):
 
 def text_to_mp3(text, speed=1.0, voice_id=DEFAULT_VOICE):
     global _cache_bytes
-    key = hashlib.sha256(f"teacher3pro|{voice_id}|{speed}|{text}".encode()).hexdigest()
+    key = hashlib.sha256(f"teacher4human|{voice_id}|{speed}|{text}".encode()).hexdigest()
     if key in _cache:
         _cache.move_to_end(key)
         return _cache[key], True, "cache"
