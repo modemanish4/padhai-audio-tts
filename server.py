@@ -24,17 +24,33 @@ from piper.config import SynthesisConfig
 
 BASE = os.path.dirname(__file__)
 EDGE_VOICES = {  # professional neural voice (edge-tts), Piper fallback ke saath
-    "swara": "hi-IN-SwaraNeural", "madhur": "hi-IN-MadhurNeural",
+    # Manish ki 5 human voice (20 Dec): 1 Madhur, 2 Madhur dheemi,
+    # 3 Swara, 4 Gehra purush, 5 Naram mahila + 3 English
+    "madhur": "hi-IN-MadhurNeural", "madhur_dheema": "hi-IN-MadhurNeural",
+    "swara": "hi-IN-SwaraNeural", "madhur_gehra": "hi-IN-MadhurNeural",
+    "swara_naram": "hi-IN-SwaraNeural",
     "pratham": "hi-IN-MadhurNeural", "priyamvada": "hi-IN-SwaraNeural",
     "rohan": "hi-IN-MadhurNeural", "amy": "en-US-AriaNeural",
     "joe": "en-US-GuyNeural", "kristin": "en-US-JennyNeural",
 }
+# Har voice ka apna character: pitch offset (Hz) + speed guna.
+# Kokoro Hindi voice server par nahi chal sakti (20 Dec naapa: RAM
+# 546-688MB, Render free sirf 512MB) — isliye Voice 4/5 edge neural
+# se alag andaaz mein bani hain, naam bhi alag sach rakha hai.
+VOICE_TWEAK = {
+    "madhur": (0, 1.0), "madhur_dheema": (-2, 0.92),
+    "swara": (0, 1.0), "madhur_gehra": (-11, 0.96),
+    "swara_naram": (+7, 0.97),
+}
 VOICES = {
-    "swara":      {"file": "hi_IN-priyamvada-medium.onnx", "name": "Swara",      "gender": "female", "language": "Hindi",   "lang_code": "hi-IN"},
-    "madhur":     {"file": "hi_IN-pratham-medium.onnx",    "name": "Madhur",     "gender": "male",   "language": "Hindi",   "lang_code": "hi-IN"},
+    "swara":      {"file": "hi_IN-priyamvada-medium.onnx", "name": "Voice 3 — Swara",      "gender": "female", "language": "Hindi",   "lang_code": "hi-IN"},
+    "madhur":     {"file": "hi_IN-pratham-medium.onnx",    "name": "Voice 1 — Madhur Teacher",     "gender": "male",   "language": "Hindi",   "lang_code": "hi-IN"},
     "pratham":    {"file": "hi_IN-pratham-medium.onnx",    "name": "Pratham",    "gender": "male",   "language": "Hindi",   "lang_code": "hi-IN"},
     "priyamvada": {"file": "hi_IN-priyamvada-medium.onnx", "name": "Priyamvada", "gender": "female", "language": "Hindi",   "lang_code": "hi-IN"},
     "rohan":      {"file": "hi_IN-rohan-medium.onnx",      "name": "Rohan",      "gender": "male",   "language": "Hindi",   "lang_code": "hi-IN"},
+    "madhur_dheema": {"file": "hi_IN-pratham-medium.onnx", "name": "Voice 2 — Madhur Dheemi", "gender": "male", "language": "Hindi", "lang_code": "hi-IN"},
+    "madhur_gehra":  {"file": "hi_IN-rohan-medium.onnx",   "name": "Voice 4 — Gehra Purush",  "gender": "male", "language": "Hindi", "lang_code": "hi-IN"},
+    "swara_naram":   {"file": "hi_IN-priyamvada-medium.onnx","name": "Voice 5 — Naram Mahila","gender": "female","language": "Hindi", "lang_code": "hi-IN"},
     "amy":        {"file": "en_US-amy-low.onnx",           "name": "Amy",        "gender": "female", "language": "English", "lang_code": "en-US"},
     "joe":        {"file": "en_US-joe-medium.onnx",        "name": "Joe",        "gender": "male",   "language": "English", "lang_code": "en-US"},
     "kristin":    {"file": "en_US-kristin-medium.onnx",    "name": "Kristin",    "gender": "female", "language": "English", "lang_code": "en-US"},
@@ -208,7 +224,7 @@ _PROFILES = {
         "other":   (0.97, 0,   +20, 0.30),
     },
 }
-_FEMALE_EDGE = {"swara", "priyamvada", "amy", "kristin"}
+_FEMALE_EDGE = {"swara", "swara_naram", "priyamvada", "amy", "kristin"}
 _NUM_RE = re.compile(r"^(सवाल|प्रश्न|Question)\s+\S+[।.]?$", re.I)
 _ANS_RE = re.compile(r"^(सही जवाब|जवाब|उत्तर|Answer)\b\s*(है|is)?\s*[,，:：]?\s*", re.I)
 _DIGIT_RE = re.compile(r"[0-9०-९]")
@@ -310,7 +326,8 @@ def _seg_prosody(seg, kind, ci, ctot, q_idx, voice_id):
     if kind != "num":  # number ki lay pakki rakho, baaki insaan jaisi
         pitch += jp; mul += jm; vol += jv
     pause = max(0.08, pause + jpause)
-    return mul, f"{pitch:+d}Hz", f"{vol:+d}%", round(pause, 2)
+    tp, tm = VOICE_TWEAK.get(voice_id, (0, 1.0))
+    return mul * tm, f"{pitch + tp:+d}Hz", f"{vol:+d}%", round(pause, 2)
 
 _silence_cache = {}
 def _silence_mp3(sec):
@@ -378,7 +395,7 @@ def synth_teacher_piper(text, speed, voice_id):
 
 def text_to_mp3(text, speed=1.0, voice_id=DEFAULT_VOICE):
     global _cache_bytes
-    key = hashlib.sha256(f"teacher4human|{voice_id}|{speed}|{text}".encode()).hexdigest()
+    key = hashlib.sha256(f"teacher5human|{voice_id}|{speed}|{text}".encode()).hexdigest()
     if key in _cache:
         _cache.move_to_end(key)
         return _cache[key], True, "cache"
